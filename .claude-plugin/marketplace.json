@@ -1,0 +1,5 @@
+{
+  "name": "worktree-studio",
+  "owner": { "name": "Ahmed Zaki" },
+  "plugins": [{ "name": "worktree-studio", "source": "./" }]
+}

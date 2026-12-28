@@ -1,0 +1,7 @@
+{
+  "name": "worktree-studio",
+  "version": "0.30.0",
+  "description": "Review, browse, search and edit every git worktree of a repository in one pane: changes against each PR's base, by commit or by message, a file explorer, an editor in your VS Code theme, comments that go to Claude, PR checks, and commit, push, rebase, undo, create and delete",
+  "icon": "./.claude-plugin/icon.png",
+  "types": "./types/index.d.ts"
+}

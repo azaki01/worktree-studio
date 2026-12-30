@@ -66,6 +66,8 @@ In **Uncommitted**, tick files, write a message and press **Commit** (or Command
 
 **Delete** removes the worktree's folder and its local branch; the branch on the remote stays, and so does the repository's default branch. It first says what would be lost (uncommitted files, commits that are not pushed and on no other branch) and which programs are running in the folder, and waits for a second press. The main checkout, the session's own worktree and locked worktrees cannot be deleted.
 
+**Colors** picks light or dark for the whole Claude app, chat included, and for code and the editor: **System** (with the Mac, changing as it does), **Light** or **Dark**. **VS Code theme** (the default) leaves the app as it is and draws code in your VS Code theme. Light and Dark draw code in your own VS Code theme of that kind when you have one, else VS Code's own, and work without VS Code too. The pick is kept, and other open sessions take it within 15 seconds. The app holds one theme at a time, so a pick replaces a theme another mod has set.
+
 **Open in VS Code** opens the worktree's folder as a window of VS Code, or brings its window to the front.
 
 **Lock** protects a worktree with git's own lock (`git worktree lock`): neither this pane nor `git worktree remove --force` deletes it until you press **Unlock**.

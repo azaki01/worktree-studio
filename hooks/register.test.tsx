@@ -7,7 +7,7 @@ import {
 import { cleanPath } from './files'
 import { highlight } from './highlight'
 import { definitionPattern, definitionsIn, readFound, replaceText } from './search'
-import { parseLoose, readTheme, themeFileIn, wantedTheme } from './theme'
+import { isDarkColor, parseLoose, readTheme, themeFileIn, themesFor, usualTheme, wantedTheme } from './theme'
 import { buildRows, findFiles, foldersOver, pageText } from './explorer'
 import { sharedFiles } from './changes'
 import { slugOf } from './create'
@@ -1001,6 +1001,78 @@ test('typing, undo, new lines, indents and comments change the text as an editor
   toggleComment(b, '//')
   indent(b, 1)
   expect(textOf(b)).toBe('if (a) {\n        xy\n    }\nb')
+})
+
+test('light and dark try the own theme first, and work without VS Code', () => {
+  expect(themesFor({ 'workbench.colorTheme': 'Mine' }, 'light', false)).toEqual(['Mine', 'Light Modern'])
+  const both = { 'workbench.colorTheme': 'Mine', 'workbench.preferredDarkColorTheme': 'Night' }
+  expect(themesFor(both, 'system', true)).toEqual(['Mine', 'Night', 'Dark Modern'])
+  expect(themesFor({ ...both, 'window.autoDetectColorScheme': true }, 'system', true)).toEqual(['Night', 'Mine', 'Dark Modern'])
+  expect(themesFor(undefined, 'vscode', true)).toEqual([])
+  expect([isDarkColor('#282c34'), isDarkColor('#fff'), isDarkColor('#fafafaff')]).toEqual([true, false, false])
+  expect([usualTheme(false).background, usualTheme(false).tokens.keyword?.color, usualTheme(true).background]).toEqual(['#ffffff', '#af00db', '#1f1f1f'])
+})
+
+test('the look picked is drawn, and System follows the Mac', async ($: any, on) => {
+  disk(on)
+  let isMacDark = false
+  const { clock, stored } = await open($, on, '[]', argv => (argv[0] === 'defaults' ? (isMacDark ? 'Dark' : '') : list(argv)))
+  const ui = await explore($, 'desktop')
+  await ui.input({ key: 'search', text: 'user' })
+  await until(() => ui.find({ key: 'row:app/Models/User.php' }))
+  await ui.press({ key: 'row:app/Models/User.php' })
+  const file = await $.ui.mount({ ...PANE, requestId: 'worktree-file', surface: 'desktop' })
+  await until(() => file.find({ key: 'editor' }))
+  const shows = (color: string) => until(async () => JSON.stringify(await file.drawn({ in: 'editor' })).includes(color))
+  await shows('#101010')
+  await file.select({ key: 'look', value: 'light' })
+  await shows('#ffffff')
+  // The own theme is a dark one, so it serves for dark.
+  await file.select({ key: 'look', value: 'dark' })
+  await shows('#101010')
+  await file.select({ key: 'look', value: 'system' })
+  await shows('#ffffff')
+  expect(stored.look).toBe('system')
+  isMacDark = true
+  await clock.advance(5_000)
+  await shows('#101010')
+})
+
+test('the look picked dresses the whole app, and VS Code gives it back', async ($: any, on) => {
+  const themes: unknown[] = []
+  on('theme.set', (_: any, e: any) => {
+    themes.push(e.overrideColorScheme)
+
+    return { value: { isDrawn: true, requestId: 'theme' } }
+  })
+  on('theme.clear', () => {
+    themes.push('cleared')
+
+    return { value: { isDrawn: false, reason: 'cleared' } }
+  })
+  let isMacDark = false
+  const { clock, stored, close } = await open($, on, '[]', argv => (argv[0] === 'defaults' ? (isMacDark ? 'Dark' : '') : undefined))
+  await $.session.attach({ clientId: 'app', surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await until(() => ui.find({ key: 'look' }))
+  // A theme of another mod stands until a look is picked.
+  expect(themes).toEqual([])
+  await ui.select({ key: 'look', value: 'dark' })
+  await until(async () => themes.length === 1)
+  await ui.select({ key: 'look', value: 'system' })
+  await until(async () => themes.length === 2)
+  // With every pane closed too.
+  await ui.unmount()
+  close()
+  isMacDark = true
+  await clock.advance(15_000)
+  await until(async () => themes.length === 3)
+  // Picked in another session.
+  stored.look = 'vscode'
+  await clock.advance(15_000)
+  await until(async () => themes.length === 4)
+  await clock.advance(60_000)
+  expect(themes).toEqual(['dark', 'light', 'dark', 'cleared'])
 })
 
 test('what git found is read with its place in the line, long lines cut around it', () => {

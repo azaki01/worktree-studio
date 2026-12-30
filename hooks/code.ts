@@ -1,4 +1,5 @@
 import type { Theme, TokenKind } from '../types'
+import { USUAL } from './theme'
 import { highlight, languageOf, type Piece } from './highlight'
 import { type DiffLine, linesOf } from './lines'
 
@@ -112,17 +113,10 @@ export function partsOf(source: string, path: string, isSplit: boolean): string[
   return parts
 }
 
-/** VS Code's own dark colors, for a computer without VS Code. */
-const USUAL: CodeProps['colors'] = {
-  comment: '#6a9955', string: '#ce9178', number: '#b5cea8', keyword: '#c586c0', storage: '#569cd6', function: '#dcdcaa', type: '#4ec9b0',
-  variable: '#9cdcfe', self: '#569cd6', property: '#9cdcfe', constant: '#4fc1ff', literal: '#569cd6', tag: '#569cd6', attribute: '#9cdcfe',
-  key: '#9cdcfe', style: '#9cdcfe', heading: '#569cd6',
-}
-
 /** Only what the code needs of the theme, as every part carries it. */
 export const paintOf = (theme: Theme): Pick<CodeProps, 'colors' | 'background' | 'foreground' | 'number'> => ({
   colors: Object.values(theme.tokens).some(style => style && style.color !== '' && style.color !== theme.foreground)
     ? Object.fromEntries(Object.entries(theme.tokens).flatMap(([kind, style]) => (style ? [[kind, style.color]] : [])))
-    : USUAL,
+    : USUAL.dark,
   background: theme.background, foreground: theme.foreground, number: theme.number,
 })

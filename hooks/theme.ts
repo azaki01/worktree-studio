@@ -1,4 +1,4 @@
-import type { Theme, TokenKind, TokenStyle } from '../types'
+import type { Look, Theme, TokenKind, TokenStyle } from '../types'
 
 /** VS Code's settings and themes are JSON with comments and trailing commas. */
 export function parseLoose(text: string): unknown {
@@ -35,6 +35,26 @@ export function wantedTheme(settings: unknown, isDark: boolean) {
   return auto || asText(all['workbench.colorTheme']) || 'Dark Modern'
 }
 
+/** The themes to try for a look, best first. For light and dark a theme only counts if it is one, so the person's own comes before VS Code's. */
+export function themesFor(settings: unknown, look: Look, isDark: boolean) {
+  const all = asDict(settings)
+  if (look === 'vscode') return settings === undefined ? [] : [wantedTheme(settings, isDark)]
+  const own = [asText(all['workbench.colorTheme']), asText(all[isDark ? 'workbench.preferredDarkColorTheme' : 'workbench.preferredLightColorTheme'])]
+  // With "auto detect" on, VS Code draws in the preferred ones and leaves the other unused.
+  if (all['window.autoDetectColorScheme'] === true) own.reverse()
+  const wanted = [...own, isDark ? 'Dark Modern' : 'Light Modern']
+
+  return [...new Set(wanted.filter(name => name !== ''))]
+}
+
+/** Whether a `#rgb` or `#rrggbb` color is a dark one, by how bright it looks. */
+export function isDarkColor(color: string) {
+  const hex = color.length < 6 ? [...color.slice(1, 4)].map(one => one + one).join('') : color.slice(1, 7)
+  const [r = 0, g = 0, b = 0] = [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16))
+
+  return r * 0.299 + g * 0.587 + b * 0.114 < 128
+}
+
 /** The theme's file as an extension's package.json names it, relative to the extension. */
 export function themeFileIn(manifest: unknown, wanted: string) {
   const themes = asDict(asDict(manifest).contributes).themes
@@ -53,10 +73,28 @@ const SCOPES: Record<TokenKind, string> = {
   attribute: 'entity.other.attribute-name', key: 'support.type.property-name.json', style: 'support.type.property-name.css', heading: 'markup.heading',
 }
 /** What is drawn where a theme says nothing. */
-const PLAIN: Record<string, string> = {
+const PLAIN_LIGHT: Record<string, string> = {
+  'editor.background': '#ffffff', 'editor.foreground': '#3b3b3b', 'editorLineNumber.foreground': '#6e7681',
+  'editorLineNumber.activeForeground': '#171184', 'editor.selectionBackground': '#add6ff', 'editorCursor.foreground': '#000000',
+  'editor.findMatchHighlightBackground': '#ea5c0055',
+}
+const PLAIN_DARK: Record<string, string> = {
   'editor.background': '#1f1f1f', 'editor.foreground': '#cccccc', 'editorLineNumber.foreground': '#6e7681',
   'editorLineNumber.activeForeground': '#cccccc', 'editor.selectionBackground': '#264f78', 'editorCursor.foreground': '#aeafad',
   'editor.findMatchHighlightBackground': '#ea5c0055',
+}
+/** VS Code's own colors, for a computer without VS Code. */
+export const USUAL: Record<'light' | 'dark', Partial<Record<TokenKind, string>>> = {
+  dark: {
+    comment: '#6a9955', string: '#ce9178', number: '#b5cea8', keyword: '#c586c0', storage: '#569cd6', function: '#dcdcaa', type: '#4ec9b0',
+    variable: '#9cdcfe', self: '#569cd6', property: '#9cdcfe', constant: '#4fc1ff', literal: '#569cd6', tag: '#569cd6', attribute: '#9cdcfe',
+    key: '#9cdcfe', style: '#9cdcfe', heading: '#569cd6',
+  },
+  light: {
+    comment: '#008000', string: '#a31515', number: '#098658', keyword: '#af00db', storage: '#0000ff', function: '#795e26', type: '#267f99',
+    variable: '#001080', self: '#0000ff', property: '#001080', constant: '#0070c1', literal: '#0000ff', tag: '#800000', attribute: '#e50000',
+    key: '#0451a5', style: '#e50000', heading: '#800000',
+  },
 }
 const COLOR = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 
@@ -72,9 +110,11 @@ export function readTheme(name: string, files: unknown[]): Theme {
       for (const scope of scopes) rules.push({ scope: asText(scope).trim(), settings: asDict(rule.settings) })
     }
   }
+  const ground = asText(colors['editor.background'])
+  const plain = COLOR.test(ground) && !isDarkColor(ground) ? PLAIN_LIGHT : PLAIN_DARK
   const color = (...keys: string[]) => {
     for (const key of keys) if (COLOR.test(asText(colors[key]))) return asText(colors[key])
-    for (const key of keys) if (PLAIN[key]) return PLAIN[key]
+    for (const key of keys) if (plain[key]) return plain[key]
 
     return ''
   }
@@ -112,4 +152,11 @@ export function readTheme(name: string, files: unknown[]): Theme {
     idleText: color('tab.inactiveForeground', 'statusBar.foreground', 'editorLineNumber.activeForeground'),
     border: color('editorGroup.border', 'panel.border', 'tab.border'),
   }
+}
+
+/** VS Code's own light or dark look, for when no theme's file can be read. */
+export function usualTheme(isDark: boolean): Theme {
+  const tokens = Object.fromEntries(Object.entries(USUAL[isDark ? 'dark' : 'light']).map(([kind, color]) => [kind, { color, isItalic: false }]))
+
+  return { ...readTheme(isDark ? 'Dark Modern' : 'Light Modern', [{ colors: isDark ? PLAIN_DARK : PLAIN_LIGHT }]), tokens }
 }

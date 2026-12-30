@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Aim, Browse, Bulk, ChangeKind, Chore, Clashes, Comment, Cost, Creation, Definitions, Draft, Drafts, EditorTab, Explorer, FileChange, Found, FileDiff, Files, Job, LineRange, Message, Overview, Picking, Place, Pull, PullInfo, Reading, Removal, Row, Scope, Snapshot, Step, Steps, View, Worktree, Theme } from '../types'
+import type { Aim, Browse, Bulk, ChangeKind, Chore, Clashes, Comment, Cost, Creation, Definitions, Draft, Drafts, EditorTab, Explorer, FileChange, Found, FileDiff, Files, Job, LineRange, Look, Message, Overview, Picking, Place, Pull, PullInfo, Reading, Removal, Row, Scope, Snapshot, Step, Steps, View, Worktree, Theme } from '../types'
 import {
   GIT_ENV, activePath, checkRemoval, deleteBranch, fetchBranches, findGaps, focus, insideMessage, listCommits, listFiles, measure, message, paginate, parseWorktrees, pool, readDefaultBranch, readDiff,
   readPulls, removeWorktree, setLock, treeNames, worktreesInside,
@@ -19,7 +19,7 @@ import { languageName } from './highlight'
 import { countOf } from './buffer'
 import { cleanPath, createFile, movePath, recorded, trashPath } from './files'
 import { definitionPattern, definitionsIn, familyOf, filesHolding, LEAST_LETTERS, NOT_FOUND, replaceText, type Search, searchKey, searchText } from './search'
-import { asDict, parseLoose, readTheme, themeFileIn, wantedTheme } from './theme'
+import { asDict, isDarkColor, parseLoose, readTheme, themeFileIn, themesFor, usualTheme } from './theme'
 import { buildRows, findFiles, foldersOver, FOUND_SHOWN, listPaths, pageText, READ_BYTES, ROWS_SHOWN } from './explorer'
 import { age, firstSnapshot, isFromPerson, isWriter, keep, KEPT_MS, keyOf, shortText, snapshot } from './messages'
 
@@ -91,6 +91,7 @@ const reading = atom({ plugin: 'worktree-studio', key: 'reading' } as const, NO_
 const tabs = atom({ plugin: 'worktree-studio', key: 'tabs' } as const, [] as EditorTab[], { shape: 'tabs-1' })
 const drafts = atom({ plugin: 'worktree-studio', key: 'drafts' } as const, {} as Drafts, { shape: 'drafts-1' })
 const theme = atom({ plugin: 'worktree-studio', key: 'theme' } as const, readTheme('Dark Modern', []) as Theme, { shape: 'theme-1' })
+const lookPicked = atom({ plugin: 'worktree-studio', key: 'look' } as const, 'vscode' as Look, { shape: 'look-1' })
 const found = atom({ plugin: 'worktree-studio', key: 'found' } as const, NOT_FOUND as Found, { shape: 'found-1' })
 /** The row the editor's caret is on when the pane must scroll to it. */
 const caret = atom({ plugin: 'worktree-studio', key: 'caret' } as const, 0 as number, { shape: 'caret-1' })
@@ -148,6 +149,15 @@ const REPLACE_FILES = 500
 
 /** Kept across sessions. */
 const SPLIT_KEY = 'is-split'
+const LOOK_KEY = 'look'
+/** How soon the app follows the Mac, or a look picked in another session, while no pane is open. */
+const APP_LOOK_MS = 15_000
+const LOOKS: { value: Look; label: string }[] = [
+  { value: 'vscode', label: 'Colors: VS Code theme' },
+  { value: 'system', label: 'Colors: System' },
+  { value: 'light', label: 'Colors: Light' },
+  { value: 'dark', label: 'Colors: Dark' },
+]
 const RECENT_KEY = 'recent'
 const RECENT_KEPT = 40
 const RECENT_SHOWN = 8
@@ -160,6 +170,9 @@ const typed = new Map<string, string>()
 
 // Nothing here is drawn: after a reload they start over with the timer.
 let timer: Timer | undefined
+let appTimer: Timer | undefined
+/** The mode this mod put the app in; undefined while the app keeps its own. */
+let appScheme: 'light' | 'dark' | undefined
 let isTicking = false
 let nextTree = 0
 let lastActivity = 0
@@ -919,37 +932,90 @@ async function hearEditor($: EngineInterface, told: EditorPost, surface: 'deskto
   return {}
 }
 
-/** Reads VS Code's settings again when they changed, and the theme they name. */
+const lookOf = (kept: unknown): Look => LOOKS.find(one => one.value === kept)?.value ?? 'vscode'
+
+/** The Mac holds no such value in light mode, so the command fails there. */
+const readMacDark = ($: EngineInterface) =>
+  runner($)(['defaults', 'read', '-g', 'AppleInterfaceStyle']).then(({ stdout }) => stdout.includes('Dark'), () => false)
+
+/** Puts the whole app in the look picked. With VS Code's theme picked the app keeps its own, and a theme this mod never set is left alone. */
+async function dressApp($: EngineInterface) {
+  const kept = await $.store.get(LOOK_KEY)
+  const wanted = lookOf(kept)
+  const scheme = wanted === 'vscode' ? undefined : wanted === 'system' ? ((await readMacDark($)) ? 'dark' : 'light') : wanted
+  // Another look may have been picked meanwhile.
+  if (scheme === appScheme || (await $.store.get(LOOK_KEY)) !== kept) return
+  const before = appScheme
+  appScheme = scheme
+  try {
+    await (scheme ? $.theme.set({ overrideColorScheme: scheme }) : $.theme.clear())
+  } catch (error) {
+    appScheme = before
+    throw error
+  }
+}
+
+/** Dresses the app now, and again as the Mac or the look changes. */
+async function keepAppDressed($: EngineInterface) {
+  appTimer ??= $.clock.every(APP_LOOK_MS, () => void dressApp($).catch(() => undefined))
+  await dressApp($).catch(() => undefined)
+}
+
+/** Takes the look picked, reading VS Code's settings and themes again only when they, the look or the Mac's own mode changed. */
 async function loadTheme($: EngineInterface) {
   const run = runner($)
+  const kept = await $.store.get(LOOK_KEY)
+  const wanted = lookOf(kept)
+  if (wanted !== (await read($, lookPicked))) await update($, lookPicked, () => wanted)
   const home = (await run(['sh', '-c', 'printf %s "$HOME"'])).stdout
   const settingsPath = `${home}/Library/Application Support/Code/User/settings.json`
-  const stat = await $.fs.stat(settingsPath)
-  const settings = parseLoose(await $.fs.read(settingsPath))
-  const isAuto = asDict(settings)['window.autoDetectColorScheme'] === true
-  const isDark = isAuto && (await run(['defaults', 'read', '-g', 'AppleInterfaceStyle'])).stdout.includes('Dark')
-  const at = `${stat.mtimeMs} ${isDark}`
+  const mtime = await $.fs.stat(settingsPath).then(stat => stat.mtimeMs, () => 0)
+  const settings: unknown = mtime === 0 ? undefined : await $.fs.read(settingsPath).then(parseLoose)
+  const isAuto = wanted === 'system' || (wanted === 'vscode' && asDict(settings)['window.autoDetectColorScheme'] === true)
+  const isDark = isAuto ? await readMacDark($) : wanted !== 'light'
+  const at = `${wanted} ${mtime} ${isDark}`
   if (at === themeAt) return
-  const wanted = wantedTheme(settings, isDark)
+  const loaded = (await readThemeFile($, home, themesFor(settings, wanted, isDark), wanted === 'vscode' ? undefined : isDark)) ?? usualTheme(isDark)
+  // Another look may have been picked meanwhile.
+  if ((await $.store.get(LOOK_KEY)) !== kept) return
+  if (!isSame(await read($, theme), loaded)) await update($, theme, () => loaded)
+  themeAt = at
+}
+
+/** The first of the themes whose file can be read, and that is as dark as asked. */
+async function readThemeFile($: EngineInterface, home: string, names: string[], isDark: boolean | undefined) {
+  if (names.length === 0) return undefined
   const roots = [`${home}/.vscode/extensions`, '/Applications/Visual Studio Code.app/Contents/Resources/app/extensions']
-  const manifests = (await run(['sh', '-c', 'for r in "$@"; do grep -l \'"themes"\' "$r"/*/package.json 2>/dev/null; done; true', 'sh', ...roots])).stdout
-  for (const path of manifests.split('\n').filter(one => one !== '')) {
-    const file = themeFileIn(await $.fs.read(path).then(parseLoose).catch(() => undefined), wanted)
-    if (file === '') continue
+  const { stdout } = await runner($)(['sh', '-c', 'for r in "$@"; do grep -l \'"themes"\' "$r"/*/package.json 2>/dev/null; done; true', 'sh', ...roots])
+  const paths = stdout.split('\n').filter(one => one !== '')
+  const manifests = await Promise.all(paths.map(path => $.fs.read(path).then(parseLoose).catch(() => undefined)))
+  for (const name of names) {
+    const index = manifests.findIndex(one => themeFileIn(one, name) !== '')
+    if (index < 0) continue
     const parts: unknown[] = []
-    let next = `${path.slice(0, path.lastIndexOf('/'))}/${file.replace(/^\.\//, '')}`
+    const folder = paths[index]!.slice(0, paths[index]!.lastIndexOf('/'))
+    let next = `${folder}/${themeFileIn(manifests[index], name).replace(/^\.\//, '')}`
     while (next !== '' && parts.length < 5) {
-      const part = parseLoose(await $.fs.read(next))
+      const part = await $.fs.read(next).then(parseLoose).catch(() => undefined)
+      if (part === undefined) break
       const { include } = asDict(part)
       parts.push(part)
       next = typeof include === 'string' ? `${next.slice(0, next.lastIndexOf('/'))}/${include.replace(/^\.\//, '')}` : ''
     }
-    const loaded = readTheme(wanted, parts)
-    if (!isSame(await read($, theme), loaded)) await update($, theme, () => loaded)
-    themeAt = at
-
-    return
+    if (parts.length === 0) continue
+    const loaded = readTheme(name, parts)
+    if (isDark === undefined || isDarkColor(loaded.background) === isDark) return loaded
   }
+
+  return undefined
+}
+
+async function pickLook($: EngineInterface, picked: string) {
+  const next = LOOKS.find(one => one.value === picked)?.value
+  if (!next) return
+  await $.store.set(LOOK_KEY, next)
+  await dressApp($).catch(error => $.ui.toast(`The app's colors could not be changed: ${message(error)}`))
+  await loadTheme($)
 }
 
 async function turnReading($: EngineInterface, page: number) {
@@ -1825,6 +1891,9 @@ async function tick($: EngineInterface) {
     const filePane = panes.find(one => one.id === FILE_PANE)
     if (filePane?.isShown) {
       await loadReading($)
+    }
+    if (filePane?.isShown || pane?.isShown) {
+      await dressApp($).catch(() => undefined)
       await loadTheme($).catch(() => undefined)
     }
     if (!pane && !filePane) {
@@ -2105,7 +2174,10 @@ export const register: Register = on => {
       await update($, creation, c => (c.doing === '' ? c : { ...c, doing: '', error: cut }))
       goLive($)
     }
-    if (e.surface === 'desktop') await openInSidebar($)
+    if (e.surface === 'desktop') {
+      await keepAppDressed($)
+      await openInSidebar($)
+    }
 
     return next(e)
   })
@@ -2113,6 +2185,7 @@ export const register: Register = on => {
   // The app joins a session after it has started, when the session is first shown.
   on('session.attach', { surface: 'desktop' }, async ($, e, next) => {
     const attached = await next(e)
+    await keepAppDressed($)
     await openInSidebar($)
 
     return attached
@@ -2222,6 +2295,9 @@ export const register: Register = on => {
         onPress={() => (isRefreshing ? undefined : startRefresh($, true))}
       />
     )
+    // Only the desktop app draws code in a theme.
+    const shownLook = await read($, lookPicked)
+    const lookMenu = isDesktop && <Select key="look" value={shownLook} options={LOOKS} onSelect={picked => void pickLook($, picked).catch(ignoreUnload)} />
     // A row lights under the pointer. The clear border only rounds its corners;
     // the terminal would draw it, so it gets none of this.
     const rowFrame = (key: string) =>
@@ -2612,6 +2688,7 @@ export const register: Register = on => {
               {deletable.length > 0 && !isBusy(b) && r.step !== 'deleting' && (
                 <Button key="bulk" label={b.isOn ? 'Done' : 'Select'} onPress={() => selectMany($, !b.isOn)} />
               )}
+              {lookMenu}
               {refreshButton}
             </Box>
           </Box>
@@ -3324,6 +3401,7 @@ export const register: Register = on => {
               />
             </Box>
             <Box alignItems="center" gap={1} flexShrink={0}>
+              {lookMenu}
               {actionsMenu(tree)}
               {refreshButton}
             </Box>
@@ -3532,7 +3610,8 @@ export const register: Register = on => {
     const defined = await read($, definitions)
     const been = await read($, trail)
     const tree = (await read($, overview)).trees.find(one => one.path === r.tree)
-    const { Box, Button, Code, Input, Text } = $.ui.resolve(e)
+    const shownLook = await read($, lookPicked)
+    const { Box, Button, Code, Input, Select, Text } = $.ui.resolve(e)
     if (r.path === '') return <Text dimColor>Pick a file in the Explorer of a worktree.</Text>
     const isDesktop = e.surface === 'desktop'
     const key = fileKey(r)
@@ -3637,6 +3716,7 @@ export const register: Register = on => {
             <Button key="mention" label="Add to message" onPress={() => mention($, key)} />
             <Button key="copy" label="Copy path" onPress={press => $.ui.copy({ text: key, surface: press.surface })} />
             <Button key="editor-app" label="Open in VS Code" onPress={() => openInEditor($, key)} />
+            {isDesktop && <Select key="look" value={shownLook} options={LOOKS} onSelect={picked => void pickLook($, picked).catch(ignoreUnload)} />}
           </Box>
         </Box>
         {canEdit && (

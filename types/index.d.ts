@@ -166,6 +166,8 @@ export type TokenKind =
   | 'comment' | 'string' | 'number' | 'keyword' | 'storage' | 'function' | 'type' | 'variable' | 'self' | 'property' | 'constant' | 'literal'
   | 'operator' | 'tag' | 'attribute' | 'key' | 'style' | 'heading'
 export type TokenStyle = { color: string; isItalic: boolean }
+/** Whose colors the code is drawn in: VS Code's theme, or light or dark, picked here or by the Mac. */
+export type Look = 'vscode' | 'system' | 'light' | 'dark'
 /** What the editor draws with, from the theme VS Code uses. An empty color is not drawn. */
 export type Theme = {
   name: string
@@ -323,6 +325,7 @@ declare module 'claude-code' {
       tabs: Shaped<EditorTab[]>
       drafts: Shaped<Drafts>
       theme: Shaped<Theme>
+      look: Shaped<Look>
       found: Shaped<Found>
       caret: Shaped<number>
       find: Shaped<string>
